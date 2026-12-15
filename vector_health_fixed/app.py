@@ -186,8 +186,7 @@ def log_and_notify(cur, action, table, rec_id, details,
                    id_patient=None, app_id=None, sms_text=None):
     """Write audit and queue notification using the existing DB column names.
 
-    app_id is retained in the function signature for compatibility with callers;
-    the current notification table does not contain an appointment column.
+    app_id links the queued notification to the related appointment.
     """
     ip = request.remote_addr or '127.0.0.1'
     cur.execute("SAVEPOINT audit_sp")
@@ -524,10 +523,6 @@ def book():
                 return redirect(url_for('index'))
             dur = r['duration_min'] if r['duration_min'] in ALLOWED_DURATIONS else 30
 
-        if not slot_id:
-            flash('❌ Запись возможна только на заранее созданный свободный слот из расписания.')
-            return redirect(url_for('index'))
-
         if slot_id:
             cur.execute("""
                 SELECT slot_date, start_time, end_time, status, id_doctor
@@ -581,6 +576,16 @@ def book():
         if t_end <= t_start:
             flash('❌ Время окончания приёма должно быть позже начала (Б2).')
             return redirect(url_for('index'))
+
+        # Для записи по введённым дате и времени создаём слот в той же транзакции.
+        # Это сохраняет связь appointment -> slot и позволяет применять общие ограничения БД.
+        if not slot_id:
+            cur.execute("""
+                INSERT INTO slot (id_doctor, slot_date, start_time, end_time, status, cabinet)
+                VALUES (%s, %s, %s, %s, 'Свободен', %s)
+                RETURNING id_slot
+            """, (doc_id, t_date, t_start, t_end, cab))
+            slot_id = cur.fetchone()['id_slot']
 
         # Ищем одну и ту же карточку пациента по всем переданным идентификаторам.
         # Полис также помогает найти существующую карточку, если телефон не указан.

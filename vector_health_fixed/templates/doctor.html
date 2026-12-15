@@ -33,7 +33,6 @@
             <form method="GET" action="/doctor" class="history-search" style="justify-content:center; margin-bottom:18px;">
                 <input type="hidden" name="doc_id" value="{{ selected_id }}">
                         <input type="hidden" name="date" value="{{ selected_date }}">
-                        <input type="hidden" name="date" value="{{ selected_date }}">
                 <label style="color:white;">Дата расписания:</label>
                 <input type="date" name="date" value="{{ selected_date }}" required>
                 <button type="submit" class="slot-btn">Показать день</button>
@@ -71,7 +70,6 @@
                     {% if app.status not in ['Завершён', 'Завершен', 'Отмена', 'Отменена', 'Не пришел'] %}
                     <form action="/doctor/complete/{{ app.id_appointment }}" method="POST" class="complete-form">
                         <input type="hidden" name="date" value="{{ selected_date }}">
-                        <input type="hidden" name="date" value="{{ selected_date }}">
                         <input type="text" name="diagnosis" placeholder="Диагноз или статус «Здоров» *" required class="complete-input">
                         <textarea name="recommendations" placeholder="Рекомендации пациенту" class="complete-input" rows="2"></textarea>
                         <button type="submit" class="slot-btn">Сохранить медкарту и завершить приём</button>
@@ -80,7 +78,6 @@
 
                     {% if app.status not in ['Завершён', 'Завершен', 'Отмена', 'Отменена', 'Не пришел'] %}
                     <form action="/reschedule/{{ app.id_appointment }}" method="POST" class="complete-form">
-                        <input type="hidden" name="date" value="{{ selected_date }}">
                         <input type="hidden" name="date" value="{{ selected_date }}">
                         <select name="new_slot_id" required class="admin-select">
                             <option value="">Перенести на свободный слот этого врача</option>
@@ -114,7 +111,6 @@
                     {% if s.status == 'Свободен' %}
                     <form action="/doctor/block_slot/{{ s.id_slot }}" method="POST" class="block-form">
                         <input type="hidden" name="doc_id" value="{{ selected_id }}">
-                        <input type="hidden" name="date" value="{{ selected_date }}">
                         <input type="hidden" name="date" value="{{ selected_date }}">
                         <input type="text" name="reason" placeholder="Причина" required class="block-reason">
                         <button type="submit" class="btn-small btn-yellow">Заблокировать</button>

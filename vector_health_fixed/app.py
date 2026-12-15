@@ -74,9 +74,23 @@ def normalize_phone(value):
     return ('+' + digits) if digits else None
 
 
+def normalize_specialty(value):
+    """Normalize known doctor/service specialty naming variants."""
+    value = (value or '').strip().casefold()
+    aliases = {
+        'педиатр': 'педиатрия',
+        'невролог': 'неврология',
+    }
+    return aliases.get(value, value)
+
+
+def specialties_match(service_specialty, doctor_specialty):
+    return normalize_specialty(service_specialty) == normalize_specialty(doctor_specialty)
+
+
 ACTIVE_APPOINTMENT_STATUSES = ('Запланирован', 'Подтверждён', 'Подтвержден')
 CANCELLED_STATUSES = ('Отмена', 'Отменена', 'Отменён', 'Отменен')
-COMPLETED_STATUSES = ('Завершён', 'Завершен', 'Завершена')
+COMPLETED_STATUSES = ('Завершен',)
 
 
 def ensure_schema():
@@ -122,18 +136,6 @@ def ensure_schema():
                         ON DELETE SET NULL;
                 END IF;
 
-                -- Б4: уникальность номера полиса (не ломаем запуск при дубликатах)
-                IF NOT EXISTS (SELECT 1 FROM pg_constraint
-                               WHERE conname = 'uniq_patient_policy') THEN
-                    BEGIN
-                        ALTER TABLE patient ADD CONSTRAINT uniq_patient_policy
-                            UNIQUE (policy_number);
-                    EXCEPTION
-                        WHEN duplicate_table THEN NULL;
-                        WHEN unique_violation THEN
-                            RAISE NOTICE 'uniq_patient_policy не создан: есть дубликаты policy_number';
-                    END;
-                END IF;
             END $$;
         """)
         cur.execute("""
@@ -169,13 +171,9 @@ def ensure_indexes():
                 ON notification (id_appointment);
             CREATE INDEX IF NOT EXISTS idx_audit_record
                 ON audit_log (table_name, record_id, action_date DESC);
-            CREATE UNIQUE INDEX IF NOT EXISTS uq_patient_phone
-                ON patient (phone) WHERE phone IS NOT NULL;
-            CREATE UNIQUE INDEX IF NOT EXISTS uq_patient_email
-                ON patient (email) WHERE email IS NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS uq_appointment_active_slot
                 ON appointment (id_slot)
-                WHERE status NOT IN ('Отмена', 'Отменена', 'Отменён', 'Отменен');
+                WHERE status <> 'Отмена';
         """)
         conn.commit()
         cur.close()
@@ -324,7 +322,7 @@ def api_stats_specialties():
             SELECT d.specialty,
                    COUNT(a.id_appointment) AS total,
                    COUNT(*) FILTER (WHERE a.status = 'Запланирован') AS planned,
-                   COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Завершён', 'Завершен', 'Завершена')) AS completed,
+                   COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Завершен',)) AS completed,
                    COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Отмена', 'Отменена', 'Отменён', 'Отменен')) AS cancelled,
                    COUNT(a.id_appointment) FILTER (WHERE a.status = 'Не пришел') AS no_show
             FROM doctor d
@@ -520,7 +518,7 @@ def book():
             if not r:
                 flash('❌ Услуга не найдена.')
                 return redirect(url_for('index'))
-            if r['specialty'][:5].lower() != d_info['specialty'][:5].lower():
+            if not specialties_match(r['specialty'], d_info['specialty']):
                 flash(f"❌ Услуга «{r['name']}» относится к профилю «{r['specialty']}», "
                       f"а врач — «{d_info['specialty']}».")
                 return redirect(url_for('index'))
@@ -751,7 +749,7 @@ def cancel(app_id):
             flash('❌ Для отмены укажите тот же номер телефона, который использовался при записи.')
             return redirect(url_for('index'))
 
-        if row['status'] in ('Отмена', 'Отменена', 'Отменён', 'Отменен', 'Пришел', 'Завершён', 'Завершен', 'Завершена', 'Не пришел'):
+        if row['status'] in ('Отмена', 'Отменена', 'Отменён', 'Отменен', 'Пришел', 'Завершен', 'Не пришел'):
             flash('❌ Эту запись уже нельзя отменить.')
             return redirect(url_for('index'))
 
@@ -796,7 +794,7 @@ def cancel_force(app_id):
             FROM appointment a WHERE a.id_appointment = %s
         """, (app_id,))
         row = cur.fetchone()
-        if not row or row['status'] in ('Отмена', 'Завершён', 'Завершен'):
+        if not row or row['status'] in ('Отмена', 'Завершен', 'Завершен'):
             flash('❌ Отмена невозможна.')
             return redirect(url_for('admin'))
 
@@ -835,7 +833,7 @@ def admin():
             SELECT d.specialty,
                    COUNT(a.id_appointment) AS total_count,
                    COUNT(a.id_appointment) FILTER (WHERE a.status = 'Запланирован') AS planned_count,
-                   COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Завершён', 'Завершен', 'Завершена')) AS completed_count,
+                   COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Завершен',)) AS completed_count,
                    COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Отмена', 'Отменена', 'Отменён', 'Отменен')) AS cancelled_count,
                    COUNT(a.id_appointment) FILTER (WHERE a.status = 'Не пришел') AS no_show_count
             FROM doctor d
@@ -953,7 +951,7 @@ def noshow(app_id):
             flash('❌ Запись не найдена.')
         elif datetime.combine(r['slot_date'], r['start_time']) > now:
             flash('❌ Неявку можно отметить только после начала времени приёма.')
-        elif r['status'] in ('Отмена', 'Отменена', 'Отменён', 'Отменен', 'Завершён', 'Завершен', 'Завершена', 'Не пришел'):
+        elif r['status'] in ('Отмена', 'Отменена', 'Отменён', 'Отменен', 'Завершен', 'Не пришел'):
             flash('❌ Нельзя изменить статус этой записи.')
         else:
             cur.execute("UPDATE appointment SET status = 'Не пришел' WHERE id_appointment = %s", (app_id,))
@@ -1099,7 +1097,7 @@ def reschedule(app_id):
         if session.get('role') == 'doctor' and app_row['id_doctor'] != session.get('doctor_id'):
             flash('⛔ Нельзя переносить запись другого врача.')
             return redirect(url_for('doctor'))
-        if app_row['status'] in ('Отмена', 'Завершён', 'Завершен', 'Не пришел'):
+        if app_row['status'] in ('Отмена', 'Завершен', 'Завершен', 'Не пришел'):
             flash('❌ Эту запись нельзя перенести.')
             return redirect(url_for('doctor') if session.get('role') == 'doctor' else url_for('admin'))
 
@@ -1152,13 +1150,13 @@ def send_notif(notif_id):
         cur.execute("""
             UPDATE notification
             SET status = 'Отправлено', sent_at = NOW()
-            WHERE id_notification = %s
+            WHERE id_notification = %s AND status = 'Ожидает'
         """, (notif_id,))
         if cur.rowcount == 0:
-            flash('❌ Уведомление не найдено.')
+            flash('❌ Уведомление не найдено или уже обработано.')
         else:
             conn.commit()
-            flash('Уведомление отправлено.')
+            flash('В демо-режиме уведомление помечено как отправленное. Реальная отправка SMS/e-mail не подключена.')
     finally:
         cur.close()
         conn.close()
@@ -1190,7 +1188,7 @@ def doctor():
                    s.slot_date, TO_CHAR(s.start_time, 'HH24:MI') AS start_time,
                    srv.name AS service_name,
                    (SELECT COUNT(*) FROM appointment a2
-                     WHERE a2.id_patient = a.id_patient AND a2.status = 'Завершён') AS past_visits,
+                     WHERE a2.id_patient = a.id_patient AND a2.status = 'Завершен') AS past_visits,
                    mr.diagnosis AS doctor_diagnosis,
                    mr.recommendations AS doctor_recommendations
             FROM appointment a
@@ -1246,10 +1244,10 @@ def complete(app_id):
             flash('⛔ Эта запись не относится к вашему профилю врача.')
         elif datetime.combine(r['slot_date'], r['start_time']) > now:
             flash('❌ Нельзя завершить приём до его начала.')
-        elif r['status'] in ('Отмена', 'Отменена', 'Отменён', 'Отменен', 'Завершён', 'Завершен', 'Завершена', 'Не пришел'):
+        elif r['status'] in ('Отмена', 'Отменена', 'Отменён', 'Отменен', 'Завершен', 'Не пришел'):
             flash('❌ Приём уже закрыт.')
         else:
-            cur.execute("UPDATE appointment SET status = 'Завершён' WHERE id_appointment = %s", (app_id,))
+            cur.execute("UPDATE appointment SET status = 'Завершен' WHERE id_appointment = %s", (app_id,))
             cur.execute("""
                 INSERT INTO medical_record (id_appointment, diagnosis, recommendations)
                 VALUES (%s, %s, %s)
@@ -1311,8 +1309,7 @@ def health():
         return {'status': 'error', 'database': 'unavailable'}, 503
 
 
+# Структура БД обновляется отдельным SQL-скриптом migrations/fix_database.sql.
 if __name__ == '__main__':
-    ensure_schema()
-    ensure_indexes()
     debug = os.getenv('FLASK_DEBUG', '0') == '1'
     app.run(debug=debug, use_reloader=False, port=5002, host='127.0.0.1')

@@ -321,7 +321,7 @@ def api_stats_specialties():
             SELECT d.specialty,
                    COUNT(a.id_appointment) AS total,
                    COUNT(*) FILTER (WHERE a.status = 'Запланирован') AS planned,
-                   COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Завершен',)) AS completed,
+                   COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Завершен')) AS completed,
                    COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Отмена', 'Отменена', 'Отменён', 'Отменен')) AS cancelled,
                    COUNT(a.id_appointment) FILTER (WHERE a.status = 'Не пришел') AS no_show
             FROM doctor d
@@ -838,7 +838,7 @@ def admin():
             SELECT d.specialty,
                    COUNT(a.id_appointment) AS total_count,
                    COUNT(a.id_appointment) FILTER (WHERE a.status = 'Запланирован') AS planned_count,
-                   COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Завершен',)) AS completed_count,
+                   COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Завершен')) AS completed_count,
                    COUNT(a.id_appointment) FILTER (WHERE a.status IN ('Отмена', 'Отменена', 'Отменён', 'Отменен')) AS cancelled_count,
                    COUNT(a.id_appointment) FILTER (WHERE a.status = 'Не пришел') AS no_show_count
             FROM doctor d

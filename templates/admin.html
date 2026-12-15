@@ -75,7 +75,7 @@
                         <select name="new_slot_id" class="admin-select" required>
                             <option value="">-- Выберите свободный слот --</option>
                             {% for s in slots %}
-                                {% if s.status == 'Свободен' %}
+                                 {% if s.status == 'Свободен' and s.id_doctor == app.id_doctor %}
                                 <option value="{{ s.id_slot }}">{{ s.doctor_name }} · {{ s.slot_date }} ({{ s.start_time }}–{{ s.end_time }})</option>
                                 {% endif %}
                             {% endfor %}

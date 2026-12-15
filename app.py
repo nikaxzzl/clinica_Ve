@@ -348,7 +348,14 @@ def api_patient_history():
     conn = get_db()
     cur = conn.cursor()
     try:
-        cur.execute("SELECT id_patient, full_name FROM patient WHERE phone = %s", (phone,))
+        cur.execute("""
+            SELECT id_patient, full_name
+            FROM patient
+            WHERE regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') =
+                  regexp_replace(%s, '[^0-9]', '', 'g')
+            ORDER BY id_patient
+            LIMIT 1
+        """, (phone,))
         pat = cur.fetchone()
         if not pat:
             return {"history": [], "message": "Пациент не найден"}
@@ -389,7 +396,11 @@ def index():
         sql_doc = """
             SELECT d.id_doctor, d.full_name, d.specialty, d.cabinet, d.rating,
                    COALESCE((SELECT MIN(price) FROM service s
-                             WHERE s.specialty = d.specialty), 2500) AS price
+                             WHERE LOWER(s.specialty) = CASE LOWER(d.specialty)
+                                 WHEN 'педиатр' THEN 'педиатрия'
+                                 WHEN 'невролог' THEN 'неврология'
+                                 ELSE LOWER(d.specialty)
+                             END), 2500) AS price
             FROM doctor d
         """
         if spec:
@@ -431,7 +442,8 @@ def index():
                 LEFT JOIN slot s    ON a.id_slot    = s.id_slot
                 LEFT JOIN service srv ON a.id_service = srv.id_service
                 LEFT JOIN medical_record mr ON mr.id_appointment = a.id_appointment
-                WHERE p.phone = %s
+                WHERE regexp_replace(COALESCE(p.phone, ''), '[^0-9]', '', 'g') =
+                       regexp_replace(%s, '[^0-9]', '', 'g')
                 ORDER BY a.id_appointment DESC
             """, (safe_phone,))
             appointments = cur.fetchall()
@@ -504,11 +516,17 @@ def book():
         # Если услуга явно не выбрана, подбираем услугу профиля врача до
         # проверки длительности слота (Б6).
         if not srv_id:
-            cur.execute("SELECT id_service FROM service WHERE specialty = %s ORDER BY id_service LIMIT 1",
-                        (d_info['specialty'],))
-            default_service = cur.fetchone()
-            if default_service:
-                srv_id = default_service['id_service']
+            cur.execute("SELECT id_service, specialty FROM service ORDER BY id_service")
+            service_rows = cur.fetchall()
+            default_service = next(
+                (row for row in service_rows
+                 if specialties_match(row['specialty'], d_info['specialty'])),
+                None
+            )
+            if not default_service:
+                flash('❌ Для выбранного врача пока нет подходящей услуги в каталоге.')
+                return redirect(url_for('index'))
+            srv_id = default_service['id_service']
 
         dur = 30
         if srv_id:
@@ -663,13 +681,9 @@ def book():
         cur.execute("UPDATE slot SET status = 'Занят' WHERE id_slot = %s", (slot_id,))
 
         if not srv_id:
-            cur.execute("SELECT id_service FROM service WHERE specialty = %s LIMIT 1",
-                        (d_info['specialty'],))
-            s_row = cur.fetchone()
-            if not s_row:
-                cur.execute("SELECT id_service FROM service LIMIT 1")
-                s_row = cur.fetchone()
-            srv_id = s_row['id_service'] if s_row else None
+            # Defensive fallback: booking must never be linked to an unrelated service.
+            flash('❌ Не удалось подобрать услугу для выбранного врача.')
+            return redirect(url_for('index'))
 
         promo_msg = ""
         if d_info['specialty'] == 'Терапевт' and t_date.weekday() == 3:
@@ -849,7 +863,7 @@ def admin():
         stats = cur.fetchall()
 
         cur.execute("""
-            SELECT a.id_appointment, a.status, a.payment_type,
+            SELECT a.id_appointment, a.id_doctor, a.status, a.payment_type,
                    p.full_name AS patient_name, p.phone, p.policy_number,
                    d.full_name AS doctor_name, d.specialty,
                    s.slot_date, TO_CHAR(s.start_time, 'HH24:MI') AS start_time
@@ -1010,7 +1024,11 @@ def add_slot():
             return redirect(url_for('admin'))
 
         cur.execute("SELECT cabinet FROM doctor WHERE id_doctor = %s", (doc_id,))
-        cab = cur.fetchone()['cabinet'] or '101'
+        doctor_row = cur.fetchone()
+        if not doctor_row:
+            flash('❌ Выбранный врач не найден.')
+            return redirect(url_for('admin'))
+        cab = doctor_row['cabinet'] or '101'
         cur.execute("""
             INSERT INTO slot (id_doctor, slot_date, start_time, end_time, status, cabinet)
             VALUES (%s, %s, %s, %s, 'Свободен', %s) RETURNING id_slot
@@ -1102,7 +1120,8 @@ def reschedule(app_id):
         if session.get('role') == 'doctor' and app_row['id_doctor'] != session.get('doctor_id'):
             flash('⛔ Нельзя переносить запись другого врача.')
             return redirect(url_for('doctor'))
-        if app_row['status'] in ('Отмена', 'Завершен', 'Завершен', 'Не пришел'):
+        if app_row['status'] in ('Отмена', 'Отменена', 'Отменён', 'Отменен',
+                                 'Завершен', 'Завершён', 'Не пришел', 'Пришел'): 
             flash('❌ Эту запись нельзя перенести.')
             return redirect(url_for('doctor') if session.get('role') == 'doctor' else url_for('admin'))
 
@@ -1115,6 +1134,10 @@ def reschedule(app_id):
         if (not new_slot or new_slot['status'] != 'Свободен'
                 or new_slot['id_doctor'] != app_row['id_doctor']):
             flash('❌ Перенос возможен только в открытый слот этого же врача.')
+            return redirect(url_for('doctor') if session.get('role') == 'doctor' else url_for('admin'))
+
+        if datetime.combine(new_slot['slot_date'], new_slot['start_time']) <= now:
+            flash('❌ Нельзя перенести запись на прошедшую дату или время.')
             return redirect(url_for('doctor') if session.get('role') == 'doctor' else url_for('admin'))
 
         if datetime.combine(app_row['slot_date'], app_row['start_time']) - now \
@@ -1297,7 +1320,7 @@ def doctor_block_slot(slot_id):
         cur.close()
         conn.close()
         selected_date = request.form.get('date')
-    return redirect(url_for('doctor', doc_id=doc_id, date=selected_date))
+    return redirect(url_for('doctor', date=selected_date))
 
 @app.route('/health')
 def health():
@@ -1314,7 +1337,8 @@ def health():
         return {'status': 'error', 'database': 'unavailable'}, 503
 
 
-# Перед первым запуском выполните migrations/001_prepare_app.sql в вашей PostgreSQL БД.
+# Схема БД управляется SQL-дампом/миграциями отдельно.
+# Приложение не запускает автоматические ALTER TABLE и не изменяет данные БД при старте.
 if __name__ == '__main__':
     debug = os.getenv('FLASK_DEBUG', '0') == '1'
     app.run(debug=debug, use_reloader=False, port=5002, host='127.0.0.1')

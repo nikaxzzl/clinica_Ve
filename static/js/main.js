@@ -15,6 +15,8 @@ function openSlotBooking(btn) {
 
     document.getElementById('modal-doc-info').innerText = `${doctorName} (${spec}) · ${slotInfo}`;
     if (docSelect) docSelect.value = String(doctorId);
+    const serviceSelect = document.getElementById('selectService');
+    if (serviceSelect) serviceSelect.value = '';
     if (slotInput) slotInput.value = slotId;
 
     if (customBlock) customBlock.style.display = 'none';
@@ -35,9 +37,9 @@ function openCustomBooking(doctorId = null) {
 
     document.getElementById('modal-doc-info').innerText = 'Выберите специалиста, удобную дату и время';
     if (slotInput) slotInput.value = '';
-    if (doctorId !== null && docSelect) {
-        docSelect.value = String(doctorId);
-    }
+    if (docSelect) docSelect.value = doctorId !== null ? String(doctorId) : '';
+    const serviceSelect = document.getElementById('selectService');
+    if (serviceSelect) serviceSelect.value = '';
 
     if (customBlock) customBlock.style.display = 'flex';
     if (dateInput) {

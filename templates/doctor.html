@@ -31,8 +31,6 @@
             </div>
 
             <form method="GET" action="/doctor" class="history-search" style="justify-content:center; margin-bottom:18px;">
-                <input type="hidden" name="doc_id" value="{{ selected_id }}">
-                        <input type="hidden" name="date" value="{{ selected_date }}">
                 <label style="color:white;">Дата расписания:</label>
                 <input type="date" name="date" value="{{ selected_date }}" required>
                 <button type="submit" class="slot-btn">Показать день</button>

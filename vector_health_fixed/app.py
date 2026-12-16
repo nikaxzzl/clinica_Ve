@@ -42,7 +42,7 @@ def inject_demo_user():
 DB_CONFIG = {
     "dbname":   os.getenv('DB_NAME', 'Vector_of_Health'),
     "user":     os.getenv('DB_USER', 'postgres'),
-    "password": os.getenv('DB_PASSWORD', '12345'),
+    "password": os.getenv('DB_PASSWORD', ''),
     "host":     os.getenv('DB_HOST', '127.0.0.1'),
     "port":     os.getenv('DB_PORT', '5433'),
 }
@@ -1314,7 +1314,18 @@ def health():
         return {'status': 'error', 'database': 'unavailable'}, 503
 
 
-# Структура БД обновляется отдельным SQL-скриптом migrations/fix_database.sql.
 if __name__ == '__main__':
+    # Проверяем соединение и приводим совместимые элементы схемы
+    # к ожидаемому приложением виду. Существующие таблицы и данные не удаляются.
+    try:
+        ensure_schema()
+        ensure_indexes()
+    except Exception as exc:
+        raise SystemExit(
+            "Не удалось подготовить базу данных. Проверьте PostgreSQL, "
+            "параметры DB_* в .env и импорт SQL-дампа. Подробности: "
+            f"{exc}"
+        ) from exc
+
     debug = os.getenv('FLASK_DEBUG', '0') == '1'
     app.run(debug=debug, use_reloader=False, port=5002, host='127.0.0.1')

@@ -93,6 +93,31 @@ CANCELLED_STATUSES = ('Отмена', 'Отменена', 'Отменён', 'О�
 COMPLETED_STATUSES = ('Завершен',)
 
 
+def sync_slot_status(cur, slot_id):
+    """Синхронизировать статус слота с оставшимися приёмами.
+
+    Слот занят, если на нём существует хотя бы одна запись, не имеющая
+    статуса отмены. Иначе слот становится свободным. Схема БД не меняется.
+    Вызывающий код должен выполнять это внутри текущей транзакции.
+    """
+    if slot_id is None:
+        return
+    cur.execute("""
+        UPDATE public.slot AS s
+        SET status = CASE
+            WHEN EXISTS (
+                SELECT 1
+                FROM public.appointment AS a
+                WHERE a.id_slot = s.id_slot
+                  AND a.id_doctor = s.id_doctor
+                  AND a.status <> ALL(%s)
+            ) THEN 'Занят'
+            ELSE 'Свободен'
+        END
+        WHERE s.id_slot = %s
+    """, (list(CANCELLED_STATUSES), slot_id))
+
+
 def ensure_schema():
     try:
         conn = get_db()
@@ -772,6 +797,11 @@ def cancel(app_id):
             flash('❌ Эту запись уже нельзя отменить.')
             return redirect(url_for('index'))
 
+        # Блокируем слот в той же транзакции, чтобы синхронизация статуса
+        # не пересекалась с одновременной отменой/переносом другой записи.
+        if row['id_slot']:
+            cur.execute("SELECT id_slot FROM public.slot WHERE id_slot = %s FOR UPDATE", (row['id_slot'],))
+
         if row['slot_date'] and row['start_time']:
             if datetime.combine(row['slot_date'], row['start_time']) - now < timedelta(hours=CANCEL_HOURS_BEFORE):
                 flash(f'❌ Отмена возможна не позднее чем за {CANCEL_HOURS_BEFORE} ч. до приёма. Обратитесь к администратору.')
@@ -783,7 +813,7 @@ def cancel(app_id):
             WHERE id_appointment = %s
         """, (app_id,))
         if row['id_slot']:
-            cur.execute("UPDATE slot SET status = 'Свободен' WHERE id_slot = %s", (row['id_slot'],))
+            sync_slot_status(cur, row['id_slot'])
 
         log_and_notify(
             cur, 'UPDATE', 'appointment', app_id,
@@ -792,7 +822,7 @@ def cancel(app_id):
             f"Ваша запись №{app_id} отменена."
         )
         conn.commit()
-        flash(f'Запись №{app_id} отменена, слот освобождён.')
+        flash(f'Запись №{app_id} отменена. Статус слота обновлён с учётом остальных записей.')
     except Exception as e:
         conn.rollback()
         flash(f'❌ Ошибка отмены: {e}')
@@ -813,16 +843,19 @@ def cancel_force(app_id):
             FROM appointment a WHERE a.id_appointment = %s
         """, (app_id,))
         row = cur.fetchone()
-        if not row or row['status'] in ('Отмена', 'Завершен', 'Завершен'):
+        if not row or row['status'] in CANCELLED_STATUSES + COMPLETED_STATUSES + ('Завершён', 'Пришел', 'Не пришел'):
             flash('❌ Отмена невозможна.')
             return redirect(url_for('admin'))
+
+        if row['id_slot']:
+            cur.execute("SELECT id_slot FROM public.slot WHERE id_slot = %s FOR UPDATE", (row['id_slot'],))
 
         cur.execute("""
             UPDATE appointment SET status = 'Отмена', cancelled_at = NOW()
             WHERE id_appointment = %s
         """, (app_id,))
         if row['id_slot']:
-            cur.execute("UPDATE slot SET status = 'Свободен' WHERE id_slot = %s", (row['id_slot'],))
+            sync_slot_status(cur, row['id_slot'])
 
         log_and_notify(
             cur, 'UPDATE', 'appointment', app_id,
@@ -831,7 +864,11 @@ def cancel_force(app_id):
             f"Ваша запись №{app_id} отменена администратором."
         )
         conn.commit()
-        flash(f'Запись №{app_id} отменена администратором.')
+        flash(f'Запись №{app_id} отменена администратором; статус слота синхронизирован.')
+    except Exception as e:
+        conn.rollback()
+        app.logger.exception('Admin cancellation failed')
+        flash(f'❌ Ошибка отмены администратором: {e}')
     finally:
         cur.close()
         conn.close()
@@ -1145,9 +1182,10 @@ def reschedule(app_id):
             flash(f'❌ Перенос менее чем за {DOCTOR_RESCHEDULE_HOURS} ч. недоступен в учебной версии.')
             return redirect(url_for('doctor') if session.get('role') == 'doctor' else url_for('admin'))
 
-        cur.execute("UPDATE slot SET status = 'Свободен' WHERE id_slot = %s", (app_row['old_slot_id'],))
-        cur.execute("UPDATE slot SET status = 'Занят'    WHERE id_slot = %s", (new_slot_id,))
         cur.execute("UPDATE appointment SET id_slot = %s WHERE id_appointment = %s", (new_slot_id, app_id))
+        # Старый слот может использоваться другой записью; не освобождаем его вслепую.
+        sync_slot_status(cur, app_row['old_slot_id'])
+        sync_slot_status(cur, new_slot_id)
 
         log_and_notify(
             cur, 'UPDATE', 'appointment', app_id,
